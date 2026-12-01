@@ -24,6 +24,76 @@ def sections(txt):
     return sec
 
 
+BASE_URL = "https://ucampus.knou.ac.kr"
+
+
+def fetch_image(src, img_dir):
+    """문항 이미지(공개 URL)를 img/에 받아 두고 상대 경로를 돌려준다. 실패하면 원본 URL."""
+    import urllib.parse
+    import urllib.request
+    url = urllib.parse.urljoin(BASE_URL, src)
+    name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("realFileName", [Path(src).name])[0]
+    target = img_dir / name
+    if not target.exists():
+        try:
+            img_dir.mkdir(exist_ok=True)
+            with urllib.request.urlopen(url, timeout=30) as r:
+                target.write_bytes(r.read())
+        except OSError:
+            return url
+    return f"img/{name}"
+
+
+def element_md(el, img_dir):
+    """문항/보기 HTML 조각을 마크다운으로. 셀 1개 표=코드 블록, 여러 셀 표=마크다운 표, img=이미지 링크."""
+    parts = []
+    for child in el.children:
+        name = getattr(child, "name", None)
+        if name == "table":
+            rows = [[c.get_text("\n").strip() for c in tr.find_all(["td", "th"])] for tr in child.find_all("tr")]
+            if len(rows) == 1 and len(rows[0]) == 1:
+                lines = [p.get_text() for p in child.find_all("p")] or rows[0][0].splitlines()
+                parts.append("```python\n" + "\n".join(lines) + "\n```")
+            else:
+                width = max(len(r) for r in rows)
+                md = ["| " + " | ".join(r + [""] * (width - len(r))) + " |" for r in rows]
+                md.insert(1, "|" + "---|" * width)
+                parts.append("\n".join(md))
+        elif name == "img":
+            parts.append(f"![]({fetch_image(child.get('src', ''), img_dir)})")
+        elif name is not None:
+            imgs = [f"![]({fetch_image(i.get('src', ''), img_dir)})" for i in child.find_all("img")]
+            text = child.get_text().strip()
+            if child.find("table"):
+                parts.append(element_md(child, img_dir))
+            else:
+                parts.append(" ".join([text] + imgs).strip())
+        elif str(child).strip():
+            parts.append(str(child).strip())
+    return "\n\n".join(p for p in parts if p)
+
+
+def question_blocks(html_path):
+    """표·코드·이미지가 있는 문항만 HTML에서 다시 읽는다(innerText는 이를 잃는다).
+
+    반환: 문항별 (본문 md 또는 None, 보기 md 목록 또는 None)
+    """
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+    img_dir = html_path.parent / "img"
+    soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
+    out = []
+    for form in soup.select("form[name^=frm_]"):
+        sent = form.select_one(".exam-sentence")
+        body = element_md(sent, img_dir) if sent is not None and (sent.find("table") or sent.find("img")) else None
+        opts = form.select(".exam-answer-message")
+        choices = [element_md(o, img_dir) for o in opts] if any(o.find("img") for o in opts) else None
+        out.append((body, choices))
+    return out
+
+
 def main():
     d, course = Path(sys.argv[1]), sys.argv[2]
     answers = {}
@@ -49,7 +119,15 @@ def main():
         else:
             out.append("### 주요용어\n\n" + ", ".join(terms) + "\n")
         qs = []
+        html = f.with_suffix(".html")
+        rich = question_blocks(html) if html.exists() else []
         for n, q in enumerate(answers.get(title, []), 1):
+            if n <= len(rich) and "error" not in q:
+                body, choices = rich[n - 1]
+                if body:
+                    q = dict(q, question="\n\n" + "\n".join("   " + l if l else "" for l in body.splitlines()))
+                if choices:
+                    q = dict(q, choices=choices)
             if "error" in q:
                 qs.append(f"**Q{n}.** (수집 실패: {q['error']})")
                 continue
