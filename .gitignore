@@ -122,3 +122,6 @@ chromedriver*
 geckodriver*
 automation/crawler/drivers/
 
+
+# KNOU 학습페이지 원문 수집본(재배포 금지)
+lecture_raw/
